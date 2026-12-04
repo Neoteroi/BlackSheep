@@ -29,6 +29,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Pass explicitly encoded bytes for field-specific encodings.
 - Preserve raw header values when sending HTTP/2 requests, without decoding them
   as UTF-8, so Latin-1 values and explicitly encoded bytes reach the wire unchanged.
+- Fix the default ReDoc UI rendering a blank page. `ReDocUIProvider` loaded
+  `redoc@next` from the CDN with a classic `<script>` tag, but Redoc 3 is
+  published only as an ES module. The default is now `redoc@3`, loaded with
+  `<script type="module">`, and the Google Fonts stylesheet is no longer
+  included by default, because Redoc 3 does not use it.
+- Add a `js_module` parameter to `ReDocUIProvider`, to load a custom `js_url`
+  with `<script type="module">`. A custom `js_url` is still loaded with a
+  classic script by default, so existing configurations that point to a
+  Redoc 2.x bundle keep working; pass `js_module=True` when it points to a
+  Redoc 3 bundle.
 
 ## [2.6.4] - 2026-10-11 :libra:
 

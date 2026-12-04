@@ -14,11 +14,9 @@ SWAGGER_UI_JS_URL = (
 SWAGGER_UI_CSS_URL = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css"
 SWAGGER_UI_FONT = None
 
-REDOC_UI_JS_URL = "https://cdn.jsdelivr.net/npm/redoc@next/bundles/redoc.standalone.js"
+REDOC_UI_JS_URL = "https://cdn.jsdelivr.net/npm/redoc@3/bundles/redoc.standalone.js"
 REDOC_UI_CSS_URL = None
-REDOC_UI_FONT_URL = (
-    "https://fonts.googleapis.com/css?family=Montserrat:300,400,700|Roboto:300,400,700"
-)
+REDOC_UI_FONT_URL = None
 
 SCALAR_UI_JS_URL = (
     "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.28.8/dist/browser/"
@@ -121,11 +119,17 @@ class SwaggerUIProvider(UIProvider):
 
 
 class ReDocUIProvider(UIProvider):
+    js_module: bool | None = None
+
     def __init__(
-        self, ui_path: str = "/redocs", ui_files: UIFilesOptions | None = None
+        self,
+        ui_path: str = "/redocs",
+        ui_files: UIFilesOptions | None = None,
+        js_module: bool | None = None,
     ) -> None:
         super().__init__(ui_path, ui_files)
 
+        self.js_module = js_module
         self._ui_html: bytes = b""
 
     def get_openapi_ui_html(self, options: UIOptions) -> str:
@@ -137,9 +141,17 @@ class ReDocUIProvider(UIProvider):
             .replace("##SPEC_URL##", options.spec_url)
             .replace("##PAGE_TITLE##", options.page_title)
             .replace("##JS_URL##", self.ui_files.js_url)
+            .replace("##JS_TYPE##", ' type="module"' if self._is_js_module() else "")
             .replace("##FAVICON_URL##", options.favicon_url)
             .replace("##FONT_URL##", self.ui_files.fonts_url or "")
         )
+
+    def _is_js_module(self) -> bool:
+        # The built-in Redoc 3 bundle is an ES module; custom URLs default to a
+        # classic script, so self-hosted Redoc 2.x bundles keep working.
+        if self.js_module is None:
+            return self.ui_files.js_url == REDOC_UI_JS_URL
+        return self.js_module
 
     def build_ui(self, options: UIOptions) -> None:
         self._ui_html = self.get_openapi_ui_html(options).encode("utf8")

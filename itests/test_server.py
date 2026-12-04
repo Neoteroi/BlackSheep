@@ -489,7 +489,7 @@ def test_open_api_redoc_ui(session_2):
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" href="favicon.png" />
-    <link href="https://fonts.googleapis.com/css?family=Montserrat:300,400,700|Roboto:300,400,700" rel="stylesheet" />
+    <link href="" rel="stylesheet" />
     <style>
       body {
         margin: 0;
@@ -499,7 +499,7 @@ def test_open_api_redoc_ui(session_2):
   </head>
   <body>
     <redoc spec-url="openapi.json"></redoc>
-    <script src="https://cdn.jsdelivr.net/npm/redoc@next/bundles/redoc.standalone.js"></script>
+    <script type="module" src="https://cdn.jsdelivr.net/npm/redoc@3/bundles/redoc.standalone.js"></script>
   </body>
 </html>
 """.strip()

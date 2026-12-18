@@ -133,18 +133,9 @@ cpdef Cookie parse_cookie(bytes raw_value):
     cdef bytes same_site
     cdef list parts
     eq = b'='
-    parts = raw_value.split(b'; ')
-    if len(parts) == 0:
-        # only name=value pair
-        try:
-            name, value = split_value(raw_value, eq)
-        except ValueError as unpack_error:
-            raise ValueError(f'Invalid name=value fragment: {parts[0]}')
-        else:
-            return Cookie(name, value)
-    if len(parts) == 1:
-        # some set a cookie with a separator without space
-        parts = raw_value.split(b';')
+    # Attributes are separated by semicolons, with or without a following
+    # space, and the two forms may be mixed in the same header.
+    parts = [part.strip() for part in raw_value.split(b';')]
     try:
         name, value = split_value(parts[0], eq)
     except ValueError as unpack_error:
@@ -161,10 +152,11 @@ cpdef Cookie parse_cookie(bytes raw_value):
     max_age = -1
     same_site = None
 
-    for part in parts:
+    for part in parts[1:]:
         if eq in part:
             k, v = split_value(part, eq)
-            lower_k = k.lower()
+            lower_k = k.strip().lower()
+            v = v.strip()
             if lower_k == b'expires':
                 expires = v
             elif lower_k == b'domain':

@@ -403,3 +403,32 @@ def test_parse_cookie_large_max_age():
     raw = f"session=abc; Max-Age={large_max_age}".encode()
     cookie = parse_cookie(raw)
     assert cookie.max_age == large_max_age
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        b"session=abc; Path=/app;Secure;HttpOnly;Max-Age=60;SameSite=Lax",
+        b"session=abc;Path=/app; Secure; HttpOnly; Max-Age=60; SameSite=Lax",
+        b"session=abc;Path=/app;Secure; HttpOnly;Max-Age=60; SameSite=Lax",
+    ],
+)
+def test_parse_cookie_mixed_separators(value):
+    cookie = parse_cookie(value)
+
+    assert cookie.name == "session"
+    assert cookie.value == "abc"
+    assert cookie.path == "/app"
+    assert cookie.secure is True
+    assert cookie.http_only is True
+    assert cookie.max_age == 60
+    assert cookie.same_site == CookieSameSiteMode.LAX
+
+
+def test_parse_cookie_named_like_an_attribute():
+    cookie = parse_cookie(b"path=/app; Secure")
+
+    assert cookie.name == "path"
+    assert cookie.value == "/app"
+    assert cookie.path is None
+    assert cookie.secure is True

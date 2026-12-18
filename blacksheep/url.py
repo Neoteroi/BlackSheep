@@ -74,17 +74,25 @@ class URL:
             raise TypeError("Cannot generate a URL from a partial URL")
         query = b"?" + self.query if self.query else b""
         fragment = b"#" + self.fragment if self.fragment else b""
-        url = f"{self.schema!r}://{host.decode()}{self.path!r}{query.decode()}{fragment.decode()}"
-        return URL(url.encode())
+        return URL(
+            self.schema + b"://" + host + (self.path or b"") + query + fragment
+        )
 
     def with_query(self, query: bytes) -> "URL":
         query = b"?" + query if query else b""
         fragment = b"#" + self.fragment if self.fragment else b""
         if self.is_absolute:
-            url = f"{self.schema!r}://{self.host!r}{self.path!r}{query.decode()}{fragment.decode()}"
-            return URL(url.encode())
-        url = f"{self.path!r}{query.decode()}{fragment.decode()}"
-        return URL(url.encode())
+            port = b":" + str(self.port).encode() if self.port else b""
+            return URL(
+                self.schema
+                + b"://"
+                + self.host
+                + port
+                + (self.path or b"")
+                + query
+                + fragment
+            )
+        return URL((self.path or b"") + query + fragment)
 
     def with_scheme(self, schema: bytes) -> "URL":
         s = self.value.decode()

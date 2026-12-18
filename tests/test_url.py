@@ -140,3 +140,37 @@ def test_raises_for_invalid_scheme():
 )
 def test_join_prefix(prefix, value, expected_result):
     assert join_prefix(prefix, value) == expected_result
+
+
+@pytest.mark.parametrize(
+    "value,query,expected_result",
+    [
+        (
+            b"http://example.org/foo?hello=world",
+            b"foo=power",
+            b"http://example.org/foo?foo=power",
+        ),
+        (
+            b"http://example.org:8080/foo?hello=world",
+            b"foo=power",
+            b"http://example.org:8080/foo?foo=power",
+        ),
+        (
+            b"https://example.org:8443/foo#section",
+            b"foo=power",
+            b"https://example.org:8443/foo?foo=power#section",
+        ),
+        (b"/api/cats?hello=world", b"foo=power", b"/api/cats?foo=power"),
+        (b"/api/cats#section", b"", b"/api/cats#section"),
+    ],
+)
+def test_with_query(value, query, expected_result):
+    assert URL(value).with_query(query).value == expected_result
+
+
+def test_with_host():
+    url = URL(b"http://example.org/foo?hello=world#section")
+
+    assert url.with_host(b"other.example.org").value == (
+        b"http://other.example.org/foo?hello=world#section"
+    )

@@ -7,23 +7,25 @@ with PKCE, and Hybrid flows.
 import base64
 import hashlib
 import logging
+import re
 import secrets
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
+from json import dumps as json_dumps
 from typing import Any, AnyStr, Awaitable, Callable, Sequence
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import jwt
 from essentials.secrets import Secret
 from guardpost import AuthenticationHandler, Identity, UnauthorizedError
 from guardpost.jwts import InvalidAccessToken, JWTValidator
 from itsdangerous import Serializer
-from itsdangerous.exc import BadSignature
+from itsdangerous.exc import BadSignature, SignatureExpired
 from jwt import InvalidTokenError
 
-from blacksheep.cookies import Cookie
+from blacksheep.cookies import Cookie, CookieSameSiteMode
 from blacksheep.exceptions import BadRequest, Unauthorized
 from blacksheep.messages import Request, Response, get_absolute_url_to_path
 from blacksheep.middlewares import MiddlewareCategory
@@ -34,6 +36,7 @@ from blacksheep.server.authorization import allow_anonymous
 from blacksheep.server.dataprotection import (
     generate_secret,
     get_serializer,
+    get_timed_serializer,
     issue_deprecation_warning_for_secret_str,
 )
 from blacksheep.server.headers.cache import cache_control
@@ -128,6 +131,11 @@ class OpenIDSettings:
     end_session_endpoint: str | None = None
     use_pkce: bool = False
     response_mode: str | None = None
+    state_max_age: int = 900
+    """
+    Maximum time, in seconds, allowed to complete a sign-in flow, from the redirect
+    to the authorization server to the callback.
+    """
 
     def __post_init__(self):
         if self.client_secret is not None and isinstance(self.client_secret, str):
@@ -168,19 +176,40 @@ class MissingClientSecretSettingError(OpenIDSettingsError):
         )
 
 
+def _is_safe_redirect_path(path: Any) -> bool:
+    """
+    Returns a value indicating whether the given value is an application-relative
+    path, safe to be used as redirect target. Values like "//example.com" or
+    "/\\example.com" are rejected because browsers treat them as references to other
+    hosts; control characters are rejected because browsers strip some of them.
+    """
+    if not isinstance(path, str) or not path.startswith("/"):
+        return False
+    if path[1:2] in ("/", "\\"):
+        return False
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in path):
+        return False
+    parts = urlsplit(path)
+    return not parts.scheme and not parts.netloc
+
+
 def _get_desired_path(request: Request) -> str:
     base_path = request.base_path
     path = request.path
     query_part = (
         "" if not request.url.query else ("?" + request.url.query.decode("utf8"))
     )
-    return f"{base_path}{path}{query_part}"
+    desired_path = f"{base_path}{path}{query_part}"
+    return desired_path if _is_safe_redirect_path(desired_path) else "/"
+
+
+_STATE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 
 
 class ParametersBuilder:
     def __init__(self, settings: OpenIDSettings) -> None:
         self._settings = settings
-        self._serializer = get_serializer(purpose=f"{settings.scheme_name}state")
+        self._serializer = get_timed_serializer(purpose=f"{settings.scheme_name}state")
 
     @property
     def scope(self) -> str:
@@ -194,9 +223,15 @@ class ParametersBuilder:
         )
         return {"orig_path": desired_path, "nonce": generate_secret(8)}
 
+    def dump_state(self, state: dict[str, str]) -> str:
+        return ensure_str(self._serializer.dumps(state))
+
     def read_state(self, state: str) -> dict[str, str]:
         try:
-            return self._serializer.loads(state)
+            return self._serializer.loads(state, max_age=self._settings.state_max_age)
+        except SignatureExpired:
+            logger.error("Failed to parse the request state, the state is expired.")
+            raise BadRequest("Invalid state")
         except BadSignature as signature_error:
             logger.error(
                 "Failed to parse the request state (%s), invalid signature.",
@@ -207,7 +242,23 @@ class ParametersBuilder:
     def get_redirect_url(self, request: Request) -> str:
         return str(get_absolute_url_to_path(request, self._settings.callback_path))
 
-    def build_signin_parameters(self, request: Request):
+    def build_signin_parameters(
+        self, request: Request, state: dict[str, str] | None = None
+    ):
+        """
+        Returns the parameters for the request to the authorization endpoint.
+
+        The given `state` dictionary holds server-side data for the sign-in flow, and
+        is updated in place with an opaque `id`, which is the only value sent as the
+        OAuth `state` parameter, and with the PKCE `code_verifier` if PKCE is enabled.
+        The caller is responsible for persisting the state so that it can be restored
+        when handling the callback (`OpenIDConnectHandler` stores it in a cookie).
+        The state must never be sent to the authorization server, since it contains
+        secrets.
+        """
+        if state is None:
+            state = self.get_state(request)
+
         if self._settings.use_pkce or self._settings.client_secret:
             # authorization code grant (with or without PKCE)
             response_type = "code"
@@ -215,7 +266,7 @@ class ParametersBuilder:
             # hybrid flow, requires implicit flow for id_token to be enabled
             response_type = "id_token"
 
-        state = self.get_state(request)
+        state["id"] = generate_secret(32)
         response_mode = self._settings.get_response_mode()
         parameters = {
             "response_type": response_type,
@@ -238,9 +289,7 @@ class ParametersBuilder:
             # the scope includes custom scopes
             parameters["audience"] = self._settings.audience
 
-        if state:
-            parameters["state"] = self._serializer.dumps(state)  # type: ignore
-
+        parameters["state"] = state["id"]
         return parameters
 
     def _require_secret(self):
@@ -546,6 +595,19 @@ class CookiesOpenIDTokensHandler(OpenIDTokensHandler):
             await self.tokens_store.restore_tokens(context)
 
 
+def _js_str(value: str) -> str:
+    """
+    Returns a JavaScript string literal for the given value, safe to be embedded
+    inside an HTML <script> element.
+    """
+    return (
+        json_dumps(str(value))
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+
+
 class HTMLStorageType(Enum):
     SESSION = "sessionStorage"
     LOCAL = "localStorage"
@@ -640,6 +702,9 @@ class JWTOpenIDTokensHandler(OpenIDTokensHandler):
         self, redirect_path: str, id_token: str, access_token: str, refresh_token: str
     ) -> str:
         storage_code = self._get_storage_code()
+        id_token_key = _js_str(self.id_token_key)
+        access_token_key = _js_str(self.access_token_key)
+        refresh_token_key = _js_str(self.refresh_token_key)
         return f"""
 <!DOCTYPE html>
 <html>
@@ -651,12 +716,12 @@ class JWTOpenIDTokensHandler(OpenIDTokensHandler):
   <body>
     <script>
     (function () {{
-        {storage_code}.setItem("{self.id_token_key}", "{id_token}");
-        {storage_code}.setItem("{self.access_token_key}", "{access_token}");
-        {storage_code}.setItem("{self.refresh_token_key}", "{refresh_token}");
+        {storage_code}.setItem({id_token_key}, {_js_str(id_token)});
+        {storage_code}.setItem({access_token_key}, {_js_str(access_token)});
+        {storage_code}.setItem({refresh_token_key}, {_js_str(refresh_token)});
         setTimeout(function () {{
-            window.location.replace("{redirect_path}")
-        }}, {str(self.redirect_timeout)})
+            window.location.replace({_js_str(redirect_path)})
+        }}, {int(self.redirect_timeout)})
     }})();
     </script>
   </body>
@@ -898,14 +963,97 @@ class OpenIDConnectHandler:
         return self._configuration
 
     async def redirect_to_sign_in(self, request: Request) -> Response:
-        redirect_url = await self.get_redirect_uri(request)
-        return redirect(redirect_url)
+        state = self.parameters_builder.get_state(request)
+        redirect_url = await self.get_redirect_uri(request, state)
+        response = redirect(redirect_url)
+        self.set_state_cookie(request, response, state)
+        return response
 
-    async def get_redirect_uri(self, request: Request) -> str:
+    async def get_redirect_uri(
+        self, request: Request, state: dict[str, str] | None = None
+    ) -> str:
+        """
+        Returns the URL to the authorization endpoint. If a `state` dictionary is
+        given, it is updated with the data that must be persisted for the callback,
+        see `ParametersBuilder.build_signin_parameters`.
+        """
         openid_conf = await self.get_openid_configuration()
-        parameters = self.parameters_builder.build_signin_parameters(request)
+        parameters = self.parameters_builder.build_signin_parameters(request, state)
         authorization_endpoint = openid_conf.authorization_endpoint
         return authorization_endpoint + "?" + urlencode(parameters)
+
+    def get_state_cookie_name(self, state_id: str) -> str:
+        return f"{self._settings.scheme_name.lower()}.state.{state_id}"
+
+    def _get_state_cookie(
+        self, request: Request, state_id: str, value: str, max_age: int
+    ) -> Cookie:
+        redirect_uri = (
+            self._settings.redirect_uri
+            or self.parameters_builder.get_redirect_url(request)
+        )
+        # With form_post, the authorization server returns the user with a
+        # cross-site POST request: the cookie is sent only with SameSite=None.
+        cross_site_post = self._settings.get_response_mode() != "query"
+        return Cookie(
+            self.get_state_cookie_name(state_id),
+            value,
+            path=urlsplit(redirect_uri).path or "/",
+            http_only=True,
+            secure=cross_site_post or request.scheme == "https",
+            max_age=max_age,
+            same_site=(
+                CookieSameSiteMode.NONE if cross_site_post else CookieSameSiteMode.LAX
+            ),
+        )
+
+    def set_state_cookie(
+        self, request: Request, response: Response, state: dict[str, str]
+    ) -> None:
+        """
+        Stores the state of a sign-in flow in a cookie, binding the flow to the
+        user agent that started it.
+        """
+        response.set_cookie(
+            self._get_state_cookie(
+                request,
+                state["id"],
+                self.parameters_builder.dump_state(state),
+                self._settings.state_max_age,
+            )
+        )
+
+    def unset_state_cookie(
+        self, request: Request, response: Response, state_id: str
+    ) -> None:
+        response.set_cookie(self._get_state_cookie(request, state_id, "", 0))
+
+    def restore_state(self, request: Request, state_id: Any) -> dict[str, str]:
+        """
+        Restores the state of a sign-in flow from the cookie set when the flow
+        started, validating that it matches the `state` parameter returned by the
+        authorization server.
+        """
+        if not isinstance(state_id, str) or not _STATE_ID_PATTERN.match(state_id):
+            logger.error("Missing or invalid state parameter in the OIDC callback.")
+            raise BadRequest("Invalid state")
+
+        cookie = request.get_cookie(self.get_state_cookie_name(state_id))
+        if not cookie:
+            logger.error(
+                "Missing state cookie in the OIDC callback: the sign-in flow was not "
+                "started by this user agent, or it expired."
+            )
+            raise BadRequest("Invalid state")
+
+        state = self.parameters_builder.read_state(cookie)
+
+        if not isinstance(state, dict) or not secrets.compare_digest(
+            str(state.get("id", "")), state_id
+        ):
+            logger.error("The state cookie does not match the state parameter.")
+            raise BadRequest("Invalid state")
+        return state
 
     async def handle_error(self, request: Request, data: dict[str, Any]) -> Response:
         """
@@ -943,15 +1091,22 @@ class OpenIDConnectHandler:
                 error,
             )
             await self.events.on_error.fire(data)
-            return await self.handle_error(request, data)
+            response = await self.handle_error(request, data)
+            state_id = data.get("state")
+            if isinstance(state_id, str) and _STATE_ID_PATTERN.match(state_id):
+                self.unset_state_cookie(request, response, state_id)
+            return response
 
-        # the following code validates the state and restores the original path
-        # the user was trying to access before being redirected to the OIDC sign-in
-        state = data.get("state")
-        if isinstance(state, str):
-            state = self.parameters_builder.read_state(state)
-            redirect_path = state.get("orig_path", "/")
-        else:
+        # the following code validates the state, binding the callback to the user
+        # agent that started the sign-in flow, and restores the original path the
+        # user was trying to access before being redirected to the OIDC sign-in
+        state_id = data.get("state")
+        state = self.restore_state(request, state_id)
+        redirect_path = state.get("orig_path", "/")
+        if not _is_safe_redirect_path(redirect_path):
+            logger.warning(
+                "Ignoring an unsafe redirect path restored from the sign-in state."
+            )
             redirect_path = "/"
 
         settings = self._settings
@@ -959,12 +1114,7 @@ class OpenIDConnectHandler:
         id_token = data.get("id_token")
         token_response = None
 
-        # Extract code_verifier from state when PKCE is in use
-        code_verifier = (
-            state.get("code_verifier")
-            if isinstance(state, dict) and settings.use_pkce
-            else None
-        )
+        code_verifier = state.get("code_verifier") if settings.use_pkce else None
 
         if id_token and not settings.client_secret and not settings.use_pkce:
             logger.debug("Successfully obtained an id_token for a user.")
@@ -995,18 +1145,18 @@ class OpenIDConnectHandler:
         else:
             parsed_id_token = await self.validate_id_token(id_token)
 
-            if isinstance(state, dict) and state.get("nonce") != parsed_id_token.get(
-                "nonce"
-            ):
+            if state.get("nonce") != parsed_id_token.get("nonce"):
                 raise OpenIDConnectError("nonce mismatch error")
 
             await self.events.on_id_token_validated.fire(parsed_id_token)
 
         if not isinstance(id_token, str):
             id_token = ""
-        return await self._auth_handler.get_success_response(
+        response = await self._auth_handler.get_success_response(
             request, IDToken(id_token, parsed_id_token), token_response, redirect_path
         )
+        self.unset_state_cookie(request, response, state_id)
+        return response
 
     async def exchange_token(
         self,

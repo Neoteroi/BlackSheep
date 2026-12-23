@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.6.5] - Unreleased
+## [2.7.0] - 2026-12-23 :christmas_tree:
 
 - Improve header ergonomics: dictionary-style assignment and `Headers.update()`
   accept strings or bytes, so `response.headers["X-Example"] = "value"` is
@@ -29,6 +29,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Pass explicitly encoded bytes for field-specific encodings.
 - Preserve raw header values when sending HTTP/2 requests, without decoding them
   as UTF-8, so Latin-1 values and explicitly encoded bytes reach the wire unchanged.
+- Improve the security of the OpenID Connect integration. Upgrading is
+  recommended for all applications using `use_openid_connect`.
+  - Sign-in flow data is now stored in a short-lived, per-flow, signed `HttpOnly`
+    cookie, and the OAuth `state` parameter is an opaque value. The callback
+    responds with `400 Invalid state` when the `state` parameter or its cookie is
+    missing, invalid, or expired.
+  - New `OpenIDSettings.state_max_age` (default `900` seconds), to control how
+    long a user can take to complete a sign-in flow.
+  - `ParametersBuilder.build_signin_parameters` and
+    `OpenIDConnectHandler.get_redirect_uri` accept an optional `state` dictionary,
+    updated in place with the data the caller must persist.
+    `OpenIDConnectHandler` adds `set_state_cookie`, `unset_state_cookie`, and
+    `restore_state`. Custom code that called `build_signin_parameters` directly to
+    redirect users must now persist the state, or use `redirect_to_sign_in`.
+  - Sign-in flows in progress during the upgrade fail once. With `form_post`, the
+    state cookie is always `Secure`: serve the application over HTTPS (browsers
+    accept `Secure` cookies on `http://localhost`, except Safari).
+  - Improve the validation of the path used to redirect users after sign-in.
+  - Improve the output of the HTML page returned by `JWTOpenIDTokensHandler`.
+- `CookieAuthentication` now rejects cookies whose `exp` claim is in the past,
+  or is not a number.
+- Add `blacksheep.server.dataprotection.get_timed_serializer`.
 
 ## [2.6.4] - 2026-10-11 :libra:
 

@@ -1,11 +1,14 @@
+import time
 from typing import Any
 
+import pytest
 from essentials.secrets import Secret
 from guardpost import Identity
 
 from blacksheep.messages import Request, Response
 from blacksheep.server.authentication.cookie import CookieAuthentication
 from blacksheep.server.dataprotection import generate_secret
+from blacksheep.utils import ensure_str
 from blacksheep.utils.time import utcnow
 
 
@@ -69,6 +72,27 @@ async def test_cookie_authentication_handles_invalid_signature():
 
     assert request.user is not None
     assert request.user.is_authenticated() is False
+
+
+@pytest.mark.parametrize(
+    "exp,authenticated",
+    [
+        (time.time() + 600, True),
+        (time.time() - 1, False),
+        (1000000000, False),
+        ("9999999999", False),
+    ],
+)
+async def test_cookie_authentication_validates_exp(exp, authenticated):
+    handler = CookieAuthentication()
+    value = ensure_str(handler.serializer.dumps({"id": 1, "exp": exp}))
+    cookie = f"{handler.cookie_name}={value}"
+    request = Request("GET", b"/", headers=[(b"cookie", cookie.encode())])
+
+    await handler.authenticate(request)
+
+    assert request.user is not None
+    assert request.user.is_authenticated() is authenticated
 
 
 def test_cookie_authentication_unset_cookie():

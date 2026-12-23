@@ -5,7 +5,7 @@ from typing import Iterable, Sequence
 
 from essentials.secrets import Secret
 from itsdangerous import Serializer
-from itsdangerous.url_safe import URLSafeSerializer
+from itsdangerous.url_safe import URLSafeSerializer, URLSafeTimedSerializer
 
 from blacksheep.baseapp import get_logger
 
@@ -75,16 +75,27 @@ def get_keys() -> list[str]:
     return [generate_secret() for _ in range(3)]
 
 
+def _resolve_keys(secret_keys: Sequence[str | Secret] | None) -> list[str]:
+    if secret_keys:
+        return [secret.get_value() for secret in normalize_secrets(secret_keys)]
+    # secrets obtained from env variables or generated on the fly
+    return get_keys()
+
+
 def get_serializer(
     secret_keys: Sequence[str | Secret] | None = None, purpose: str = "dataprotection"
 ) -> Serializer[str]:
-    secrets: list[str]
-    if secret_keys:
-        secrets = [secret.get_value() for secret in normalize_secrets(secret_keys)]
-    if not secret_keys:
-        # secrets obtained from env variables or generated on the fly
-        secrets = get_keys()
-    return URLSafeSerializer(list(secrets), salt=purpose.encode())
+    return URLSafeSerializer(_resolve_keys(secret_keys), salt=purpose.encode())
+
+
+def get_timed_serializer(
+    secret_keys: Sequence[str | Secret] | None = None, purpose: str = "dataprotection"
+) -> URLSafeTimedSerializer:
+    """
+    Returns a serializer that signs values with a timestamp, so that `loads` can
+    reject values older than a given `max_age`.
+    """
+    return URLSafeTimedSerializer(_resolve_keys(secret_keys), salt=purpose.encode())
 
 
 def issue_deprecation_warning_for_secret_str():

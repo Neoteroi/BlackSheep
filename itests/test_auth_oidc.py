@@ -16,7 +16,7 @@ from guardpost import Identity, Policy
 from guardpost.common import AuthenticatedRequirement
 
 from blacksheep.contents import Content
-from blacksheep.cookies import parse_cookie
+from blacksheep.cookies import CookieSameSiteMode, parse_cookie
 from blacksheep.exceptions import BadRequest, Unauthorized
 from blacksheep.messages import Request, Response
 from blacksheep.server.application import Application
@@ -39,6 +39,7 @@ from blacksheep.server.authentication.oidc import (
     ParametersBuilder,
     TokenResponse,
     TokensStore,
+    generate_pkce_code_challenge,
     use_openid_connect,
 )
 from blacksheep.testing.helpers import get_example_scope
@@ -177,6 +178,40 @@ def form_extra_headers(content: bytes) -> list[tuple[bytes, bytes]]:
     ]
 
 
+async def start_sign_in(
+    oidc: OpenIDConnectHandler, path: str = "/"
+) -> tuple[str, dict[str, str], tuple[bytes, bytes]]:
+    """
+    Starts a sign-in flow, returning the state parameter sent to the authorization
+    server, the server-side state of the flow, and the cookie header that the user
+    agent sends back to the callback endpoint.
+    """
+    response = await oidc.redirect_to_sign_in(get_request("GET", path))
+    location = response.headers.get_single(b"location")
+    state_id = parse_qs(URL(location).query)[b"state"][0].decode()
+    cookie = response.get_cookie(oidc.get_state_cookie_name(state_id))
+    assert cookie is not None
+    state = oidc.parameters_builder.read_state(cookie.value)
+    return state_id, state, (b"cookie", f"{cookie.name}={cookie.value}".encode())
+
+
+def callback_scope(
+    oidc: OpenIDConnectHandler,
+    content: bytes,
+    cookie_header: tuple[bytes, bytes] | None = None,
+):
+    headers = form_extra_headers(content)
+    if cookie_header:
+        headers.append(cookie_header)
+    return get_example_scope("POST", oidc.settings.callback_path, headers)
+
+
+def get_auth_cookie_from_response(oidc: OpenIDConnectHandler, response: Response):
+    cookie = response.get_cookie(oidc.settings.scheme_name.lower())
+    assert cookie is not None
+    return cookie
+
+
 def assert_redirect_to_sign_in(response: Response | None, has_secret: bool = False):
     assert response is not None
     assert response.status == 302
@@ -233,12 +268,14 @@ async def test_oidc_handler_cookie_auth_post_id_token(app: FakeApplication):
     assert isinstance(oidc, OpenIDConnectHandler)
 
     oidc_configuration = await oidc.get_openid_configuration()
+    state_id, state, cookie_header = await start_sign_in(oidc)
 
     called = False
     claims = {
         "aud": oidc.settings.client_id,
         "iss": oidc_configuration.issuer,
         "sub": "4534224f-546f-401f-9cab-067b0b2b9abb",
+        "nonce": state["nonce"],
     }
 
     @oidc.events.on_id_token_validated
@@ -249,14 +286,10 @@ async def test_oidc_handler_cookie_auth_post_id_token(app: FakeApplication):
 
     # arrange an id_token set by the remote auth server
     id_token = get_token("0", claims)
-    content = urlencode({"id_token": id_token}).encode()
+    content = urlencode({"id_token": id_token, "state": state_id}).encode()
 
     await app(
-        get_example_scope(
-            "POST",
-            oidc.settings.callback_path,
-            form_extra_headers(content),
-        ),
+        callback_scope(oidc, content, cookie_header),
         MockReceive([content]),
         MockSend(),
     )
@@ -267,10 +300,7 @@ async def test_oidc_handler_cookie_auth_post_id_token(app: FakeApplication):
     assert called is True
     assert response.status == 302
     assert response.headers.get_single(b"location") == b"/"
-    cookie_value = response.headers.get_single(b"set-cookie")
-
-    assert cookie_value is not None
-    cookie = parse_cookie(cookie_value)
+    cookie = get_auth_cookie_from_response(oidc, response)
 
     # the auth_handler can parse the cookie value:
     assert isinstance(oidc.auth_handler, CookiesOpenIDTokensHandler)
@@ -287,12 +317,14 @@ async def test_oidc_handler_jwt_auth_post_id_token(app: FakeApplication):
     assert isinstance(oidc, OpenIDConnectHandler)
 
     oidc_configuration = await oidc.get_openid_configuration()
+    state_id, state, cookie_header = await start_sign_in(oidc)
 
     called = False
     claims = {
         "aud": oidc.settings.client_id,
         "iss": oidc_configuration.issuer,
         "sub": "4534224f-546f-401f-9cab-067b0b2b9abb",
+        "nonce": state["nonce"],
     }
 
     @oidc.events.on_id_token_validated
@@ -303,14 +335,10 @@ async def test_oidc_handler_jwt_auth_post_id_token(app: FakeApplication):
 
     # arrange an id_token set by the remote auth server
     id_token = get_token("0", claims)
-    content = urlencode({"id_token": id_token}).encode()
+    content = urlencode({"id_token": id_token, "state": state_id}).encode()
 
     await app(
-        get_example_scope(
-            "POST",
-            oidc.settings.callback_path,
-            form_extra_headers(content),
-        ),
+        callback_scope(oidc, content, cookie_header),
         MockReceive([content]),
         MockSend(),
     )
@@ -542,12 +570,14 @@ async def test_oidc_handler_auth_post_id_token_code_1(app: FakeApplication):
     oidc._http_handler.post_form = mocked_post_form
 
     oidc_configuration = await oidc.get_openid_configuration()
+    state_id, state, cookie_header = await start_sign_in(oidc)
 
     called = False
     id_token_claims = {
         "aud": oidc.settings.client_id,
         "iss": oidc_configuration.issuer,
         "sub": "4534224f-546f-401f-9cab-067b0b2b9abb",
+        "nonce": state["nonce"],
     }
 
     @oidc.events.on_tokens_received
@@ -557,14 +587,12 @@ async def test_oidc_handler_auth_post_id_token_code_1(app: FakeApplication):
 
     # arrange an id_token set by the remote auth server
     id_token = get_token("0", id_token_claims)
-    content = urlencode({"id_token": id_token, "code": "xxx"}).encode()
+    content = urlencode(
+        {"id_token": id_token, "code": "xxx", "state": state_id}
+    ).encode()
 
     await app(
-        get_example_scope(
-            "POST",
-            oidc.settings.callback_path,
-            form_extra_headers(content),
-        ),
+        callback_scope(oidc, content, cookie_header),
         MockReceive([content]),
         MockSend(),
     )
@@ -575,10 +603,7 @@ async def test_oidc_handler_auth_post_id_token_code_1(app: FakeApplication):
     assert called is True
     assert response.status == 302
     assert response.headers.get_single(b"location") == b"/"
-    cookie_value = response.headers.get_single(b"set-cookie")
-
-    assert cookie_value is not None
-    cookie = parse_cookie(cookie_value)
+    cookie = get_auth_cookie_from_response(oidc, response)
 
     # the auth_handler can parse the cookie value:
     assert isinstance(oidc.auth_handler, CookiesOpenIDTokensHandler)
@@ -594,11 +619,13 @@ async def test_oidc_handler_auth_post_id_token_code_2(app: FakeApplication):
     # handles a valid request to the token endpoint
 
     oidc_configuration = await oidc.get_openid_configuration()
+    state_id, state, cookie_header = await start_sign_in(oidc)
 
     id_token_claims = {
         "aud": oidc.settings.client_id,
         "iss": oidc_configuration.issuer,
         "sub": "4534224f-546f-401f-9cab-067b0b2b9abb",
+        "nonce": state["nonce"],
     }
 
     async def mocked_post_form(url: str, data: Any):
@@ -637,14 +664,10 @@ async def test_oidc_handler_auth_post_id_token_code_2(app: FakeApplication):
         assert token_response.access_token is not None
         assert token_response.refresh_token is not None
 
-    content = urlencode({"code": "xxx"}).encode()
+    content = urlencode({"code": "xxx", "state": state_id}).encode()
 
     await app(
-        get_example_scope(
-            "POST",
-            oidc.settings.callback_path,
-            form_extra_headers(content),
-        ),
+        callback_scope(oidc, content, cookie_header),
         MockReceive([content]),
         MockSend(),
     )
@@ -655,10 +678,7 @@ async def test_oidc_handler_auth_post_id_token_code_2(app: FakeApplication):
     assert called is True
     assert response.status == 302
     assert response.headers.get_single(b"location") == b"/"
-    cookie_value = response.headers.get_single(b"set-cookie")
-
-    assert cookie_value is not None
-    cookie = parse_cookie(cookie_value)
+    cookie = get_auth_cookie_from_response(oidc, response)
 
     # the auth_handler can parse the cookie value:
     assert isinstance(oidc.auth_handler, CookiesOpenIDTokensHandler)
@@ -714,8 +734,10 @@ async def test_redirect_state_includes_original_path(
 
     url = URL(location)
     query_dict = parse_qs(url.query)
-    state_value = query_dict[b"state"][0]
-    parsed_state = oidc.parameters_builder.read_state(state_value.decode())
+    state_value = query_dict[b"state"][0].decode()
+    state_cookie = response.get_cookie(oidc.get_state_cookie_name(state_value))
+    assert state_cookie is not None
+    parsed_state = oidc.parameters_builder.read_state(state_cookie.value)
     assert parsed_state.get("orig_path") == original_path + (
         ("?" + urlencode(query)) if query else ""
     )
@@ -731,10 +753,10 @@ async def test_redirect_state_includes_original_path(
     content = urlencode({"id_token": id_token, "state": state_value}).encode()
 
     await app(
-        get_example_scope(
-            "POST",
-            oidc.settings.callback_path,
-            form_extra_headers(content),
+        callback_scope(
+            oidc,
+            content,
+            (b"cookie", f"{state_cookie.name}={state_cookie.value}".encode()),
         ),
         MockReceive([content]),
         MockSend(),
@@ -750,38 +772,10 @@ async def test_redirect_state_includes_original_path(
 
 
 async def test_raises_for_nonce_mismatch(app: FakeApplication):
-    """
-    Tests the ability to redirect the user to the original path that was requested
-    before a redirect to the OIDC sign-in page, using the state parameter.
-    """
     oidc = configure_test_oidc_cookie_auth_id_token(app)
 
     oidc_configuration = await oidc.get_openid_configuration()
-
-    app.use_authorization().with_default_policy(
-        Policy("authenticated", AuthenticatedRequirement())
-    )
-
-    @app.router.get("/")
-    async def home(): ...
-
-    await app.start()
-    await app(
-        get_example_scope("GET", "/", []),
-        MockReceive(),
-        MockSend(),
-    )
-
-    response = app.response
-    assert response is not None
-
-    assert response.status == 302
-    location = response.headers.get_single(b"location")
-    assert b"state=" in location
-
-    url = URL(location)
-    query_dict = parse_qs(url.query)
-    state_value = query_dict[b"state"][0]
+    state_id, _, cookie_header = await start_sign_in(oidc)
 
     # arrange an id_token set by the remote auth server
     id_token_claims = {
@@ -791,12 +785,8 @@ async def test_raises_for_nonce_mismatch(app: FakeApplication):
         "nonce": "this will not match",
     }
     id_token = get_token("0", id_token_claims)
-    content = urlencode({"id_token": id_token, "state": state_value}).encode()
-    scope = get_example_scope(
-        "POST",
-        oidc.settings.callback_path,
-        form_extra_headers(content),
-    )
+    content = urlencode({"id_token": id_token, "state": state_id}).encode()
+    scope = callback_scope(oidc, content, cookie_header)
     request = incoming_request(scope, MockReceive([content]))
 
     with pytest.raises(OpenIDConnectError) as oidc_error:
@@ -807,13 +797,10 @@ async def test_raises_for_nonce_mismatch(app: FakeApplication):
 
 async def test_raises_for_missing_data(app: FakeApplication):
     oidc = configure_test_oidc_cookie_auth_id_token(app)
+    state_id, _, cookie_header = await start_sign_in(oidc)
 
-    content = urlencode({"invalid": 1}).encode()
-    scope = get_example_scope(
-        "POST",
-        oidc.settings.callback_path,
-        form_extra_headers(content),
-    )
+    content = urlencode({"invalid": 1, "state": state_id}).encode()
+    scope = callback_scope(oidc, content, cookie_header)
     request = incoming_request(scope, MockReceive([content]))
 
     with pytest.raises(BadRequest) as bad_request:
@@ -824,18 +811,15 @@ async def test_raises_for_missing_data(app: FakeApplication):
 
 async def test_raises_for_failure_in_exchange_token(app: FakeApplication):
     oidc = configure_test_oidc_with_secret(app)
+    state_id, _, cookie_header = await start_sign_in(oidc)
 
     async def mocked_post_form(*args):
         raise FailedRequestError(-1, "Connection refused")
 
     oidc._http_handler.post_form = mocked_post_form
 
-    content = urlencode({"code": "xxx"}).encode()
-    scope = get_example_scope(
-        "POST",
-        oidc.settings.callback_path,
-        form_extra_headers(content),
-    )
+    content = urlencode({"code": "xxx", "state": state_id}).encode()
+    scope = callback_scope(oidc, content, cookie_header)
     request = incoming_request(scope, MockReceive([content]))
 
     with pytest.raises(OpenIDConnectFailedExchangeError):
@@ -898,12 +882,9 @@ async def test_raises_for_invalid_id_token(app: FakeApplication):
         get_token("foreign", id_token_claims),
         get_token("foreign", id_token_claims, fake_kid="0"),
     ]:
-        content = urlencode({"id_token": forged_id_token}).encode()
-        scope = get_example_scope(
-            "POST",
-            oidc.settings.callback_path,
-            form_extra_headers(content),
-        )
+        state_id, _, cookie_header = await start_sign_in(oidc)
+        content = urlencode({"id_token": forged_id_token, "state": state_id}).encode()
+        scope = callback_scope(oidc, content, cookie_header)
         request = incoming_request(scope, MockReceive([content]))
 
         with pytest.raises(Unauthorized) as invalid_token:
@@ -926,6 +907,283 @@ def test_parameters_builder_raises_for_invalid_state():
         builder.read_state("invalid")
 
     assert str(bad_request.value) == "Invalid state"
+
+
+@pytest.mark.parametrize(
+    "client_secret,expected_same_site,expected_secure",
+    [
+        # confidential client: form_post, the callback is a cross-site POST
+        ("JUST_AN_EXAMPLE", CookieSameSiteMode.NONE, True),
+        # public client with PKCE: query, the callback is a top-level GET
+        (None, CookieSameSiteMode.LAX, False),
+    ],
+)
+async def test_state_cookie_attributes(
+    app: FakeApplication, client_secret, expected_same_site, expected_secure
+):
+    oidc = use_openid_connect(
+        app,
+        OpenIDSettings(
+            client_id="067cee45-faf3-4c75-9fef-09f050bcc3ae",
+            client_secret=(
+                Secret.from_plain_text(client_secret) if client_secret else None
+            ),
+            authority=MOCKED_AUTHORITY,
+            use_pkce=True,
+        ),
+    )
+    response = await oidc.redirect_to_sign_in(get_request("GET", "/"))
+    location = response.headers.get_single(b"location")
+    state_id = parse_qs(URL(location).query)[b"state"][0].decode()
+    cookie = response.get_cookie(oidc.get_state_cookie_name(state_id))
+
+    assert cookie is not None
+    assert cookie.http_only is True
+    assert cookie.secure is expected_secure
+    assert cookie.same_site == expected_same_site
+    assert cookie.path == oidc.settings.callback_path
+    assert cookie.max_age == oidc.settings.state_max_age
+
+
+async def test_pkce_code_verifier_is_not_sent_to_authorization_server(
+    app: FakeApplication,
+):
+    """
+    The code_verifier must be known only to the client that started the flow: it
+    must not be included in the request to the authorization server, otherwise
+    anyone intercepting the authorization response could redeem the code.
+    """
+    oidc = use_openid_connect(
+        app,
+        OpenIDSettings(
+            client_id="067cee45-faf3-4c75-9fef-09f050bcc3ae",
+            authority=MOCKED_AUTHORITY,
+            use_pkce=True,
+        ),
+    )
+    oidc_configuration = await oidc.get_openid_configuration()
+    response = await oidc.redirect_to_sign_in(get_request("GET", "/"))
+    location = response.headers.get_single(b"location")
+    query = {
+        k.decode(): v[0].decode() for k, v in parse_qs(URL(location).query).items()
+    }
+    state_id = query["state"]
+    state_cookie = response.get_cookie(oidc.get_state_cookie_name(state_id))
+    assert state_cookie is not None
+    state = oidc.parameters_builder.read_state(state_cookie.value)
+
+    code_verifier = state["code_verifier"]
+    assert code_verifier not in location.decode()
+    assert state["nonce"] == query["nonce"]
+    assert query["code_challenge"] == generate_pkce_code_challenge(code_verifier)
+    assert query["code_challenge_method"] == "S256"
+
+    exchanged_data = None
+
+    async def mocked_post_form(url: str, data: Any):
+        nonlocal exchanged_data
+        exchanged_data = data
+        return {
+            "id_token": get_token(
+                "0",
+                {
+                    "aud": oidc.settings.client_id,
+                    "iss": oidc_configuration.issuer,
+                    "sub": "4534224f-546f-401f-9cab-067b0b2b9abb",
+                    "nonce": state["nonce"],
+                },
+            )
+        }
+
+    oidc._http_handler.post_form = mocked_post_form
+
+    # public client: the authorization code is returned in the query string
+    await app(
+        get_example_scope(
+            "GET",
+            oidc.settings.callback_path,
+            [(b"cookie", f"{state_cookie.name}={state_cookie.value}".encode())],
+            query={"code": "xxx", "state": state_id},
+        ),
+        MockReceive(),
+        MockSend(),
+    )
+
+    response = app.response
+    assert response is not None
+    assert response.status == 302
+    assert exchanged_data is not None
+    assert exchanged_data["code_verifier"] == code_verifier
+    assert "client_secret" not in exchanged_data
+
+    # the state cookie is deleted, so the flow cannot be completed twice
+    deleted_cookie = response.get_cookie(state_cookie.name)
+    assert deleted_cookie is not None
+    assert deleted_cookie.value == ""
+    assert deleted_cookie.max_age == 0
+    assert deleted_cookie.path == state_cookie.path
+
+
+@pytest.mark.parametrize("cookie_kind", ["missing", "other_flow", "tampered"])
+async def test_callback_requires_state_cookie_of_same_flow(
+    app: FakeApplication, cookie_kind
+):
+    """
+    The callback must be rejected if the user agent did not start the sign-in flow
+    identified by the state parameter, to prevent login CSRF: an attacker starting a
+    flow and forwarding its callback URL to a victim.
+    """
+    oidc = configure_test_oidc_with_secret(app)
+    oidc._http_handler.post_form = AsyncMock()
+    state_id, _, cookie_header = await start_sign_in(oidc)
+    other_state_id, _, other_cookie_header = await start_sign_in(oidc)
+
+    if cookie_kind == "missing":
+        cookie = None
+    elif cookie_kind == "other_flow":
+        cookie = other_cookie_header
+    else:
+        # a valid cookie of another flow, renamed to match the state parameter
+        other_value = other_cookie_header[1].split(b"=", 1)[1]
+        cookie = (
+            b"cookie",
+            oidc.get_state_cookie_name(state_id).encode() + b"=" + other_value,
+        )
+
+    content = urlencode({"code": "xxx", "state": state_id}).encode()
+    request = incoming_request(
+        callback_scope(oidc, content, cookie), MockReceive([content])
+    )
+
+    with pytest.raises(BadRequest) as bad_request:
+        await oidc.handle_auth_redirect(request)
+
+    assert str(bad_request.value) == "Invalid state"
+    oidc._http_handler.post_form.assert_not_called()
+
+
+@pytest.mark.parametrize("state_value", [None, "", "short", "a" * 20 + ";x=y"])
+async def test_callback_rejects_missing_or_invalid_state_parameter(
+    app: FakeApplication, state_value
+):
+    oidc = configure_test_oidc_with_secret(app)
+    _, _, cookie_header = await start_sign_in(oidc)
+
+    data = {"code": "xxx"}
+    if state_value is not None:
+        data["state"] = state_value
+    content = urlencode(data).encode()
+    request = incoming_request(
+        callback_scope(oidc, content, cookie_header), MockReceive([content])
+    )
+
+    with pytest.raises(BadRequest) as bad_request:
+        await oidc.handle_auth_redirect(request)
+
+    assert str(bad_request.value) == "Invalid state"
+
+
+async def test_callback_rejects_expired_state(app: FakeApplication):
+    oidc = configure_test_oidc_with_secret(app)
+    state_id, _, cookie_header = await start_sign_in(oidc)
+    oidc.settings.state_max_age = -1
+
+    content = urlencode({"code": "xxx", "state": state_id}).encode()
+    request = incoming_request(
+        callback_scope(oidc, content, cookie_header), MockReceive([content])
+    )
+
+    with pytest.raises(BadRequest) as bad_request:
+        await oidc.handle_auth_redirect(request)
+
+    assert str(bad_request.value) == "Invalid state"
+
+
+async def test_callback_error_deletes_state_cookie(app: FakeApplication):
+    oidc = configure_test_oidc_with_secret(app)
+    state_id, _, cookie_header = await start_sign_in(oidc)
+
+    content = urlencode({"error": "access_denied", "state": state_id}).encode()
+    request = incoming_request(
+        callback_scope(oidc, content, cookie_header), MockReceive([content])
+    )
+    response = await oidc.handle_auth_redirect(request)
+
+    deleted_cookie = response.get_cookie(oidc.get_state_cookie_name(state_id))
+    assert deleted_cookie is not None
+    assert deleted_cookie.max_age == 0
+
+
+@pytest.mark.parametrize("path", ["//evil.com/", "//evil.com/login", "/\\evil.com/"])
+async def test_sign_in_state_discards_unsafe_original_path(
+    app: FakeApplication, path: str
+):
+    oidc = configure_test_oidc_cookie_auth_id_token(app)
+    request = incoming_request(get_example_scope("GET", path), MockReceive())
+    assert request.path == path
+
+    state = oidc.parameters_builder.get_state(request)
+
+    assert state["orig_path"] == "/"
+
+
+@pytest.mark.parametrize(
+    "orig_path",
+    ["//evil.com/", "/\\evil.com/", "https://evil.com/", "/\t/evil.com", "evil"],
+)
+async def test_callback_ignores_unsafe_original_path(
+    app: FakeApplication, orig_path: str
+):
+    oidc = configure_test_oidc_cookie_auth_id_token(app)
+    oidc_configuration = await oidc.get_openid_configuration()
+    get_state = oidc.parameters_builder.get_state
+
+    def get_unsafe_state(request):
+        state = get_state(request)
+        state["orig_path"] = orig_path
+        return state
+
+    oidc.parameters_builder.get_state = get_unsafe_state  # type: ignore
+    state_id, state, cookie_header = await start_sign_in(oidc)
+    assert state["orig_path"] == orig_path
+
+    id_token = get_token(
+        "0",
+        {
+            "aud": oidc.settings.client_id,
+            "iss": oidc_configuration.issuer,
+            "sub": "4534224f-546f-401f-9cab-067b0b2b9abb",
+            "nonce": state["nonce"],
+        },
+    )
+    content = urlencode({"id_token": id_token, "state": state_id}).encode()
+    request = incoming_request(
+        callback_scope(oidc, content, cookie_header), MockReceive([content])
+    )
+    response = await oidc.handle_auth_redirect(request)
+
+    assert response.status == 302
+    assert response.headers.get_single(b"location") == b"/"
+
+
+def test_jwt_handler_html_escapes_values():
+    handler = JWTOpenIDTokensHandler(
+        JWTBearerAuthentication(
+            authority=MOCKED_AUTHORITY,
+            valid_audiences=["NULL"],
+        ),
+        id_token_key='ID"TOKEN',
+    )
+    redirect_path = '/"</script><script>alert(1)//\\&\u2028'
+
+    html = handler._get_html(redirect_path, 'a"b', "</script>", "")
+
+    assert html.count("</script>") == 1
+    assert "<script>alert(1)" not in html
+    match = re.search(r"window\.location\.replace\((.+)\)", html)
+    assert match
+    assert json.loads(match.group(1)) == redirect_path
+    assert 'sessionStorage.setItem("ID\\"TOKEN", "a\\"b");' in html
 
 
 async def test_oidc_handler_with_secret_and_audience_no_id_token(
@@ -968,6 +1226,9 @@ async def test_oidc_handler_with_secret_and_audience_no_id_token(
     assert response.status == 302
     location = response.headers.get_single(b"location")
     assert b"audience=" in location
+    state_id = parse_qs(URL(location).query)[b"state"][0].decode()
+    state_cookie = response.get_cookie(oidc.get_state_cookie_name(state_id))
+    assert state_cookie is not None
 
     async def mocked_post_form(url: str, data: Any):
         assert url == oidc_configuration.token_endpoint
@@ -986,13 +1247,13 @@ async def test_oidc_handler_with_secret_and_audience_no_id_token(
 
     oidc._http_handler.post_form = mocked_post_form
 
-    content = urlencode({"code": "xxx"}).encode()
+    content = urlencode({"code": "xxx", "state": state_id}).encode()
 
     await app(
-        get_example_scope(
-            "POST",
-            oidc.settings.callback_path,
-            form_extra_headers(content),
+        callback_scope(
+            oidc,
+            content,
+            (b"cookie", f"{state_cookie.name}={state_cookie.value}".encode()),
         ),
         MockReceive([content]),
         MockSend(),
@@ -1003,10 +1264,7 @@ async def test_oidc_handler_with_secret_and_audience_no_id_token(
 
     assert response.status == 302
     assert response.headers.get_single(b"location") == b"/"
-    cookie_value = response.headers.get_single(b"set-cookie")
-
-    assert cookie_value is not None
-    cookie = parse_cookie(cookie_value)
+    cookie = get_auth_cookie_from_response(oidc, response)
 
     assert isinstance(oidc.auth_handler, CookiesOpenIDTokensHandler)
     parsed_cookie_value = oidc.auth_handler.auth_handler.serializer.loads(cookie.value)
@@ -1025,11 +1283,13 @@ async def test_oidc_handler_auth_post_id_token_code_3(app: FakeApplication):
     # handles a valid request to the token endpoint
 
     oidc_configuration = await oidc.get_openid_configuration()
+    state_id, state, cookie_header = await start_sign_in(oidc)
 
     id_token_claims = {
         "aud": oidc.settings.client_id,
         "iss": oidc_configuration.issuer,
         "sub": "4534224f-546f-401f-9cab-067b0b2b9abb",
+        "nonce": state["nonce"],
     }
 
     async def mocked_post_form(*args):
@@ -1047,14 +1307,10 @@ async def test_oidc_handler_auth_post_id_token_code_3(app: FakeApplication):
 
     oidc._http_handler.post_form = mocked_post_form
 
-    content = urlencode({"code": "xxx"}).encode()
+    content = urlencode({"code": "xxx", "state": state_id}).encode()
 
     await app(
-        get_example_scope(
-            "POST",
-            oidc.settings.callback_path,
-            form_extra_headers(content),
-        ),
+        callback_scope(oidc, content, cookie_header),
         MockReceive([content]),
         MockSend(),
     )
@@ -1066,7 +1322,7 @@ async def test_oidc_handler_auth_post_id_token_code_3(app: FakeApplication):
     assert response.headers.get_single(b"location") == b"/"
     cookies_values = response.headers[b"set-cookie"]
 
-    assert len(cookies_values) == 3
+    assert len(cookies_values) == 4
 
     names = set()
     for cookie_value in cookies_values:
@@ -1074,7 +1330,12 @@ async def test_oidc_handler_auth_post_id_token_code_3(app: FakeApplication):
         names.add(cookie.name)
 
     scheme = oidc.settings.scheme_name.lower()
-    assert names == {scheme, f"{scheme}.at", f"{scheme}.rt"}
+    assert names == {
+        scheme,
+        f"{scheme}.at",
+        f"{scheme}.rt",
+        oidc.get_state_cookie_name(state_id),
+    }
 
 
 async def test_cookies_tokens_store_restoring_context(

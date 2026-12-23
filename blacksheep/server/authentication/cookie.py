@@ -129,6 +129,27 @@ class CookieAuthentication(AuthenticationHandler):
                 )
                 # TODO: raise a dedicated exception for bad signature!
             else:
+                if self._is_expired(value):
+                    self.logger.info(
+                        "Cookie authentication failed (%s), expired value.",
+                        self.cookie_name,
+                    )
+                    return None
                 self.set_user_context(context, value)
                 return context.user
         return None
+
+    def _is_expired(self, value: Any) -> bool:
+        """
+        Returns a value indicating whether the given value includes an "exp" claim
+        (expiration time as Unix timestamp, like in JWTs) that is in the past. The
+        expiration is validated server side, because the Expires attribute of cookies
+        is only enforced by clients.
+        """
+        if not isinstance(value, dict) or "exp" not in value:
+            return False
+        exp = value["exp"]
+        if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+            # an exp claim that cannot be interpreted is handled as expired
+            return True
+        return exp <= datetime.now(UTC).timestamp()

@@ -4,6 +4,7 @@ import os
 import uuid
 from collections.abc import MutableSequence
 from inspect import isasyncgenfunction
+from types import GenericAlias
 from typing import IO, Any, AsyncIterable, AsyncIterator, Iterable, cast
 from urllib.parse import parse_qsl, quote_plus
 
@@ -864,6 +865,10 @@ class ServerSentEvent:
         self.id = id
         self.retry = retry
         self.comment = comment
+
+    @classmethod
+    def __class_getitem__(cls, item):
+        return GenericAlias(cls, item)
 
     def write_data(self) -> str:
         return json_settings.dumps(self.data)

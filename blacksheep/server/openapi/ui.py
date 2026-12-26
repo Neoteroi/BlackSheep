@@ -14,18 +14,18 @@ SWAGGER_UI_JS_URL = (
 SWAGGER_UI_CSS_URL = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css"
 SWAGGER_UI_FONT = None
 
-REDOC_UI_JS_URL = "https://cdn.jsdelivr.net/npm/redoc@next/bundles/redoc.standalone.js"
+REDOC_UI_JS_URL = "https://cdn.jsdelivr.net/npm/redoc@3/bundles/redoc.standalone.js"
 REDOC_UI_CSS_URL = None
 REDOC_UI_FONT_URL = (
     "https://fonts.googleapis.com/css?family=Montserrat:300,400,700|Roboto:300,400,700"
 )
 
 SCALAR_UI_JS_URL = (
-    "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.28.8/dist/browser/"
-    "standalone.min.js"
+    "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.89.0/dist/browser/"
+    "standalone.js"
 )
 SCALAR_UI_CSS_URL = (
-    "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.28.8/dist/style.min.css"
+    "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.89.0/dist/style.min.css"
 )
 SCALAR_UI_FONT = None
 

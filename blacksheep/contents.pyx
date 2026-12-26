@@ -7,6 +7,7 @@ import uuid
 from collections.abc import MutableSequence
 from inspect import isasyncgenfunction
 from tempfile import SpooledTemporaryFile
+from types import GenericAlias
 from urllib.parse import parse_qsl, quote_plus
 
 from blacksheep.settings.json import json_settings
@@ -784,6 +785,10 @@ cdef class ServerSentEvent:
         self.id = id
         self.retry = retry
         self.comment = comment
+
+    @classmethod
+    def __class_getitem__(cls, item):
+        return GenericAlias(cls, item)
 
     cpdef str write_data(self):
         return json_settings.dumps(self.data)

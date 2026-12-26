@@ -80,6 +80,7 @@ from .server.routing import options as options
 from .server.routing import patch as patch
 from .server.routing import post as post
 from .server.routing import put as put
+from .server.routing import query as query
 from .server.routing import route as route
 from .server.routing import trace as trace
 from .server.routing import ws as ws

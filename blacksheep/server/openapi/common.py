@@ -22,11 +22,13 @@ from typing import (
     Mapping,
     Type,
     TypeVar,
+    get_origin,
 )
 
 from essentials.json import dumps
 from openapidocs.common import Format, OpenAPIElement, OpenAPIRoot, Serializer
 
+from blacksheep.contents import ServerSentEvent
 from blacksheep.messages import Request
 from blacksheep.server.application import Application, ApplicationSyncEvent
 from blacksheep.server.authorization import allow_anonymous
@@ -103,9 +105,19 @@ class ResponseExample:
 
 @dataclass
 class ContentInfo:
-    type: Type[Any]
+    type: Type[Any] | None = None
     examples: list[ResponseExample | Any] | None = None
     content_type: str = "application/json"
+    item_type: Type[Any] | None = None
+    events: dict[str, Type[Any]] | None = None
+
+    def __post_init__(self):
+        item_type = get_origin(self.item_type) or self.item_type
+        is_event = isinstance(item_type, type) and issubclass(
+            item_type, ServerSentEvent
+        )
+        if (self.events or is_event) and self.content_type == "application/json":
+            self.content_type = "text/event-stream"
 
 
 @dataclass

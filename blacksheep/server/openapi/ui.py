@@ -21,11 +21,11 @@ REDOC_UI_FONT_URL = (
 )
 
 SCALAR_UI_JS_URL = (
-    "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.28.8/dist/browser/"
-    "standalone.min.js"
+    "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.89.0/dist/browser/"
+    "standalone.js"
 )
 SCALAR_UI_CSS_URL = (
-    "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.28.8/dist/style.min.css"
+    "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.89.0/dist/style.min.css"
 )
 SCALAR_UI_FONT = None
 

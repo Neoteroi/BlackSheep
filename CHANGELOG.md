@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- Add support for OpenAPI 3.2. The generated version is still `3.1.0` by default, use
+  `OpenAPIHandler(..., openapi_version="3.2.0")` to opt in.
+- Document request handlers returning `AsyncIterable[ServerSentEvent]` with content
+  type `text/event-stream` instead of `application/json`. `ServerSentEvent` can be
+  used as a generic type, like in `AsyncIterable[ServerSentEvent[Foo]]`, to describe
+  the type of the events data using `itemSchema` in OpenAPI 3.2.
+- Add `item_type` and `events` to `ContentInfo`, to document the items of a streamed
+  response and server-sent events by event name.
+- Add `router.query` and `router.add_query` for the HTTP `QUERY` method. In OpenAPI
+  3.2, `QUERY` and custom HTTP methods are included in the documentation.
+- Use `null` types instead of `nullable` in OpenAPI 3.2, since `nullable` was removed
+  from the specification.
+- Upgrade the default version of Scalar UI to `1.89.0`.
+
 ## [2.7.0] - 2026-12-23 :christmas_tree:
 
 - Improve header ergonomics: dictionary-style assignment and `Headers.update()`

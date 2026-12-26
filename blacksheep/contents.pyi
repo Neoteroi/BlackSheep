@@ -6,10 +6,14 @@ from typing import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Generic,
     Iterable,
+    TypeVar,
     Union,
     cast,
 )
+
+T = TypeVar("T")
 
 class Content:
     def __init__(self, content_type: bytes, data: bytes):
@@ -568,7 +572,7 @@ def write_www_form_urlencoded(
 ) -> bytes: ...
 def simplify_multipart_data(data: dict | None) -> dict | None: ...
 
-class ServerSentEvent:
+class ServerSentEvent(Generic[T]):
     """
     Represents a single event of a Server-sent event communication, to be used
     in a asynchronous generator.
@@ -585,7 +589,7 @@ class ServerSentEvent:
 
     def __init__(
         self,
-        data: Any,
+        data: T,
         event: str | None = None,
         id: str | None = None,
         retry: int = -1,
@@ -599,7 +603,7 @@ class ServerSentEvent:
 
     def write_data(self) -> str: ...
 
-class TextServerSentEvent(ServerSentEvent):
+class TextServerSentEvent(ServerSentEvent[str]):
     def __init__(
         self,
         data: str,

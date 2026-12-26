@@ -62,6 +62,7 @@ get = router.get
 post = router.post
 put = router.put
 patch = router.patch
+query = router.query
 delete = router.delete
 trace = router.trace
 options = router.options

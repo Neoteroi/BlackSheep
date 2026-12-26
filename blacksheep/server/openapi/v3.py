@@ -46,7 +46,7 @@ from openapidocs.v3 import (
     ValueType,
 )
 
-from blacksheep.contents import FileBuffer
+from blacksheep.contents import FileBuffer, ServerSentEvent, TextServerSentEvent
 from blacksheep.server.authentication.apikey import APIKeyAuthentication, APIKeyLocation
 from blacksheep.server.authentication.basic import BasicAuthentication
 from blacksheep.server.bindings import (
@@ -66,6 +66,7 @@ from blacksheep.server.openapi.docstrings import (
 )
 from blacksheep.server.openapi.exceptions import DuplicatedContentTypeDocsException
 from blacksheep.server.routing import Router
+from blacksheep.server.sse import ServerSentEventsResponse
 
 from ..application import Application
 from .common import (
@@ -512,6 +513,7 @@ class OpenAPIHandler(APIDocsHandler[OpenAPI]):
         servers: Sequence[Server] | None = None,
         serializer: Serializer | None = None,
         spec_file: str | None = None,
+        openapi_version: str = "3.1.0",
     ) -> None:
         super().__init__(
             ui_path=ui_path,
@@ -523,6 +525,7 @@ class OpenAPIHandler(APIDocsHandler[OpenAPI]):
             spec_file=spec_file,
         )
         self.info = info
+        self.openapi_version = openapi_version
         self._tags = tags
         self.components = Components(security_schemes=security_schemes)  # type: ignore
         self._objects_references: dict[Any, Reference] = {}
@@ -559,6 +562,11 @@ class OpenAPIHandler(APIDocsHandler[OpenAPI]):
         """
         return self._security_schemes_handlers
 
+    @property
+    def supports_openapi_32(self) -> bool:
+        major, minor = self.openapi_version.split(".")[:2]
+        return (int(major), int(minor)) >= (3, 2)
+
     def get_ui_page_title(self) -> str:
         return self.info.title
 
@@ -572,14 +580,18 @@ class OpenAPIHandler(APIDocsHandler[OpenAPI]):
             "head",
             "patch",
             "trace",
+            "query",
         )
 
         for path in paths.values():
-            for method in methods:
-                prop: Operation | None = getattr(path, method)
+            operations: list[Operation | None] = [
+                getattr(path, method) for method in methods
+            ]
+            operations.extend((path.additional_operations or {}).values())
 
-                if prop is not None and prop.tags is not None:
-                    yield from prop.tags
+            for operation in operations:
+                if operation is not None and operation.tags is not None:
+                    yield from operation.tags
 
     def _tags_from_paths(self, paths: dict[str, PathItem]) -> list[Tag]:
         unique_tags = set(self._iter_tags(paths))
@@ -590,6 +602,7 @@ class OpenAPIHandler(APIDocsHandler[OpenAPI]):
         self._generate_security_schemes(app)
         paths = self.get_paths(app)
         return OpenAPI(
+            openapi=self.openapi_version,
             info=self.info,
             paths=paths,
             components=self.components,
@@ -891,11 +904,18 @@ class OpenAPIHandler(APIDocsHandler[OpenAPI]):
             return object_type
 
         stored_ref = self._get_stored_reference(object_type, type_args)
-        if stored_ref:
+        if stored_ref and not (root_optional and self.supports_openapi_32):
             return stored_ref
 
         is_optional, child_type = check_union(object_type)
         schema = self._get_schema_by_type(child_type, type_args)
+        if self.supports_openapi_32:
+            # unions with several types already include None in their schema
+            is_union = get_origin(child_type) in (Union, UnionType)
+            if (is_optional or root_optional) and not is_union:
+                return Schema(any_of=[schema, Schema(type=ValueType.NULL)])
+            return schema
+
         if isinstance(schema, Schema):
             if is_optional or root_optional:
                 schema.nullable = True
@@ -975,6 +995,9 @@ class OpenAPIHandler(APIDocsHandler[OpenAPI]):
         if object_type is FileBuffer:
             return get_binary_schema()
 
+        if object_type is type(None) and self.supports_openapi_32:
+            return Schema(type=ValueType.NULL)
+
         return None
 
     def _try_get_schema_for_iterable(
@@ -1053,6 +1076,17 @@ class OpenAPIHandler(APIDocsHandler[OpenAPI]):
 
         return []
 
+    def _get_any_of_schema(
+        self, types: Iterable[Type], context_type_args: dict[Any, Type] | None = None
+    ) -> Schema:
+        return Schema(
+            type=None if self.supports_openapi_32 else ValueType.OBJECT,
+            any_of=[
+                self.get_schema_by_type(child_type, context_type_args)
+                for child_type in types
+            ],
+        )
+
     def _try_get_schema_for_annotated(
         self, object_type: Type, context_type_args: dict[Any, Type] | None = None
     ) -> Schema | Reference | None:
@@ -1062,13 +1096,7 @@ class OpenAPIHandler(APIDocsHandler[OpenAPI]):
         assert (
             None not in annotations
         ), "None is not a valid type for an annotated type with multiple annotations"
-        schema = Schema(
-            ValueType.OBJECT,
-            any_of=[
-                self.get_schema_by_type(annotation, context_type_args)
-                for annotation in annotations
-            ],
-        )
+        schema = self._get_any_of_schema(annotations, context_type_args)
         return self._handle_object_type_schema(object_type, context_type_args, schema)
 
     def _try_get_schema_for_generic(
@@ -1083,12 +1111,8 @@ class OpenAPIHandler(APIDocsHandler[OpenAPI]):
             )
 
         if origin is Union or origin is UnionType:
-            schema = Schema(
-                ValueType.OBJECT,
-                any_of=[
-                    self.get_schema_by_type(child_type, context_type_args)
-                    for child_type in typing.get_args(object_type)
-                ],
+            schema = self._get_any_of_schema(
+                typing.get_args(object_type), context_type_args
             )
             return self._handle_object_type_schema(
                 object_type, context_type_args, schema
@@ -1128,7 +1152,11 @@ class OpenAPIHandler(APIDocsHandler[OpenAPI]):
                 #    item: T
                 child_type = type_args.get(child_type)
 
-            properties[field.name] = self.get_schema_by_type(child_type, type_args)
+            properties[field.name] = self.get_schema_by_type(
+                child_type,
+                type_args,
+                root_optional=is_optional and self.supports_openapi_32,
+            )
 
         return self._handle_object_type(
             object_type, properties, required, context_type_args
@@ -1487,10 +1515,87 @@ class OpenAPIHandler(APIDocsHandler[OpenAPI]):
 
         return None
 
+    def _is_event_type(self, object_type: Any, event_type=ServerSentEvent) -> bool:
+        return _try_is_subclass(get_origin(object_type) or object_type, event_type)
+
+    def _get_event_type(self, return_type: Any) -> Any:
+        """
+        Returns the type of the events, if the given return type describes a stream of
+        server-sent events (e.g. AsyncIterable[ServerSentEvent[T]]).
+        """
+        if _try_is_subclass(return_type, ServerSentEventsResponse):
+            return ServerSentEvent
+
+        if get_origin(return_type) not in {
+            collections_abc.AsyncIterable,
+            collections_abc.AsyncIterator,
+            collections_abc.AsyncGenerator,
+        }:
+            return None
+
+        item_type = next(iter(typing.get_args(return_type)), None)
+        return item_type if self._is_event_type(item_type) else None
+
+    def _get_event_data_schema(self, event_type: Any) -> Schema:
+        if self._is_event_type(event_type, TextServerSentEvent):
+            return Schema(type=ValueType.STRING)
+
+        if not typing.get_args(event_type):
+            # class FooEvent(ServerSentEvent[Foo])
+            event_type = next(iter(getattr(event_type, "__orig_bases__", ())), None)
+
+        type_args = typing.get_args(event_type)
+        return Schema(
+            type=ValueType.STRING,
+            content_media_type="application/json",
+            content_schema=self.get_schema_by_type(type_args[0]) if type_args else None,
+        )
+
+    def _get_event_schema(self, event_type: Any) -> Schema:
+        # https://spec.openapis.org/oas/v3.2.0.html#special-considerations-for-server-sent-events
+        return Schema(
+            type=ValueType.OBJECT,
+            required=["data"],
+            properties={
+                "data": self._get_event_data_schema(event_type),
+                "event": Schema(type=ValueType.STRING),
+                "id": Schema(type=ValueType.STRING),
+                "retry": Schema(type=ValueType.INTEGER, minimum=0),
+            },
+        )
+
+    def _get_named_event_schema(self, name: str, data_type: Any) -> Schema:
+        schema = self._get_event_schema(
+            data_type if self._is_event_type(data_type) else ServerSentEvent[data_type]
+        )
+        schema.required = ["data", "event"]
+        schema.properties["event"] = Schema(const=name)
+        schema.title = name
+        return schema
+
+    def _get_item_schema(self, content_doc: ContentInfo) -> Schema | Reference:
+        if content_doc.events:
+            return Schema(
+                one_of=[
+                    self._get_named_event_schema(name, data_type)
+                    for name, data_type in content_doc.events.items()
+                ]
+            )
+
+        item_type = content_doc.item_type
+        if self._is_event_type(item_type):
+            return self._get_event_schema(item_type)
+        return self.get_schema_by_type(item_type)
+
     def _get_media_type_from_content_doc(self, content_doc: ContentInfo) -> MediaType:
         media_type = MediaType()
 
-        if content_doc.type:
+        if content_doc.item_type or content_doc.events:
+            if self.supports_openapi_32:
+                media_type.item_schema = self._get_item_schema(content_doc)
+            else:
+                media_type.schema = Schema(type=ValueType.STRING)
+        elif content_doc.type:
             media_type.schema = self.get_schema_by_type(content_doc.type)
 
         examples = content_doc.examples
@@ -1587,10 +1692,13 @@ class OpenAPIHandler(APIDocsHandler[OpenAPI]):
                     # the "404" response
                     is_optional, child_type = check_union(return_type)
 
-                    data["200"] = ResponseInfo(
-                        "Success response",
-                        content=[ContentInfo(child_type, examples=[])],
-                    )
+                    event_type = self._get_event_type(child_type)
+                    if event_type:
+                        content = ContentInfo(item_type=event_type)
+                    else:
+                        content = ContentInfo(child_type, examples=[])
+
+                    data["200"] = ResponseInfo("Success response", content=[content])
 
                     if is_optional and self.handle_optional_response_with_404:
                         data["404"] = ResponseInfo("Object not found")
@@ -1682,6 +1790,17 @@ class OpenAPIHandler(APIDocsHandler[OpenAPI]):
     def get_operation_id(self, docs: EndpointDocs | None, handler) -> str:
         return handler.__name__
 
+    def _set_operation(
+        self, path_item: PathItem, method: str, operation: Operation
+    ) -> None:
+        if hasattr(path_item, method):
+            if method != "query" or self.supports_openapi_32:
+                setattr(path_item, method, operation)
+        elif self.supports_openapi_32:
+            if path_item.additional_operations is None:
+                path_item.additional_operations = {}
+            path_item.additional_operations[method.upper()] = operation
+
     def get_routes_docs(
         self, router: Router, path_prefix: str = ""
     ) -> dict[str, PathItem]:
@@ -1700,7 +1819,8 @@ class OpenAPIHandler(APIDocsHandler[OpenAPI]):
                 operation = Operation(
                     description=self.get_description(handler),
                     summary=self.get_summary(handler),
-                    responses=self.get_responses(handler) or {},
+                    responses=self.get_responses(handler)
+                    or (None if self.supports_openapi_32 else {}),
                     operation_id=self.get_operation_id(docs, handler),
                     parameters=self.get_parameters(handler),
                     request_body=self.get_request_body(handler),
@@ -1712,7 +1832,7 @@ class OpenAPIHandler(APIDocsHandler[OpenAPI]):
                     docs.on_created(self, operation)
 
                 self.events.on_operation_created.fire_sync(operation)
-                setattr(path_item, method, operation)
+                self._set_operation(path_item, method, operation)
 
             path_value = path_prefix + path
             if path_value != "/" and path_value.endswith("/"):

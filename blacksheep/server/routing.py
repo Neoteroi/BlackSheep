@@ -37,6 +37,7 @@ class RouteMethod:
     OPTIONS = "OPTIONS"
     CONNECT = "CONNECT"
     PATCH = "PATCH"
+    QUERY = "QUERY"
 
 
 # for backward compatibility
@@ -578,6 +579,11 @@ class RouterBase(ABC):
     ) -> None:
         self.add(RouteMethod.PATCH, pattern, handler, name=name)
 
+    def add_query(
+        self, pattern: str, handler: Callable[..., Any], *, name: str | None = None
+    ) -> None:
+        self.add(RouteMethod.QUERY, pattern, handler, name=name)
+
     def add_ws(
         self, pattern: str, handler: Callable[..., Any], *, name: str | None = None
     ) -> None:
@@ -627,6 +633,11 @@ class RouterBase(ABC):
         self, pattern: str | None = "/", *, name: str | None = None
     ) -> Callable[..., Any]:
         return self._get_decorator(RouteMethod.PATCH, pattern, name)
+
+    def query(
+        self, pattern: str | None = "/", *, name: str | None = None
+    ) -> Callable[..., Any]:
+        return self._get_decorator(RouteMethod.QUERY, pattern, name)
 
     def ws(self, pattern, *, name: str | None = None) -> Callable[..., Any]:
         return self._get_decorator(RouteMethod.GET_WS, pattern, name)
@@ -1261,6 +1272,7 @@ get = router.get
 post = router.post
 put = router.put
 patch = router.patch
+query = router.query
 delete = router.delete
 trace = router.trace
 options = router.options

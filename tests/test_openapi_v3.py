@@ -16,6 +16,7 @@ from openapidocs.v3 import (
     APIKeySecurity,
     HTTPSecurity,
     Info,
+    MediaType,
     OAuth2Security,
     OAuthFlow,
     OAuthFlows,
@@ -4973,6 +4974,145 @@ def test_get_schema_by_type_does_not_crash_for_async_iterables(
     """get_schema_by_type must not raise for async iterable generics (issue #674)."""
     # Should not raise AttributeError
     docs.get_schema_by_type(return_type)
+
+
+async def test_sse_openapi_31_content_type(docs: OpenAPIHandler):
+    from blacksheep.server.sse import ServerSentEvent
+
+    app = get_app()
+
+    @app.router.get("/events")
+    async def events() -> AsyncIterable[ServerSentEvent[Foo]]:
+        yield ServerSentEvent({"msg": "hello"})
+
+    docs.bind_app(app)
+    await app.start()
+
+    spec = docs.generate_documentation(app)
+    content = spec.paths["/events"].get.responses["200"].content
+    assert content == {"text/event-stream": MediaType(Schema(type=ValueType.STRING))}
+
+
+async def test_sse_openapi_32_item_schema(serializer: Serializer):
+    from blacksheep.server.sse import ServerSentEvent
+
+    app = get_app()
+    docs = OpenAPIHandler(info=Info("Parrot API", "0.0.1"), openapi_version="3.2.0")
+
+    @dataclass
+    class Progress:
+        percent: int
+
+    @app.router.get("/progress")
+    async def progress() -> AsyncIterable[ServerSentEvent[Progress]]:
+        yield ServerSentEvent(Progress(50))
+
+    @docs(
+        responses={
+            200: ResponseInfo(
+                "Named events",
+                content=[
+                    ContentInfo(events={"progress": Progress}),
+                ],
+            )
+        }
+    )
+    @app.router.get("/named")
+    async def named() -> AsyncIterable[ServerSentEvent]:
+        yield ServerSentEvent(Progress(50), event="progress")
+
+    docs.bind_app(app)
+    await app.start()
+
+    paths = serializer.to_obj(docs.generate_documentation(app))["paths"]
+    data = {
+        "type": "string",
+        "contentMediaType": "application/json",
+        "contentSchema": {"$ref": "#/components/schemas/Progress"},
+    }
+    assert paths["/progress"]["get"]["responses"]["200"]["content"] == {
+        "text/event-stream": {
+            "itemSchema": {
+                "type": "object",
+                "required": ["data"],
+                "properties": {
+                    "data": data,
+                    "event": {"type": "string"},
+                    "id": {"type": "string"},
+                    "retry": {"type": "integer", "minimum": 0},
+                },
+            }
+        }
+    }
+    assert paths["/named"]["get"]["responses"]["200"]["content"] == {
+        "text/event-stream": {
+            "itemSchema": {
+                "oneOf": [
+                    {
+                        "type": "object",
+                        "title": "progress",
+                        "required": ["data", "event"],
+                        "properties": {
+                            "data": data,
+                            "event": {"const": "progress"},
+                            "id": {"type": "string"},
+                            "retry": {"type": "integer", "minimum": 0},
+                        },
+                    }
+                ]
+            }
+        }
+    }
+
+
+def test_openapi_32_optional_and_union_types(serializer: Serializer):
+    docs = OpenAPIHandler(info=Info("Parrot API", "0.0.1"), openapi_version="3.2.0")
+
+    @dataclass
+    class Example:
+        a: str | None
+        b: A | None
+        c: Union[int, str, None]
+        d: A | None
+
+    docs.register_schema_for_type(Example)
+
+    schemas = serializer.to_obj(docs.components)["schemas"]
+    assert schemas["Example"]["properties"] == {
+        "a": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "b": {"anyOf": [{"$ref": "#/components/schemas/A"}, {"type": "null"}]},
+        "c": {"$ref": "#/components/schemas/UnionOfintAndstrAndNoneType"},
+        "d": {"anyOf": [{"$ref": "#/components/schemas/A"}, {"type": "null"}]},
+    }
+    assert schemas["UnionOfintAndstrAndNoneType"] == {
+        "anyOf": [
+            {"type": "integer", "format": "int64"},
+            {"type": "string"},
+            {"type": "null"},
+        ]
+    }
+
+
+async def test_openapi_32_query_and_additional_operations():
+    app = get_app()
+    docs = OpenAPIHandler(info=Info("Parrot API", "0.0.1"), openapi_version="3.2.0")
+
+    @docs(tags=["Files"])
+    @app.router.query("/files")
+    def search_files(): ...
+
+    @docs(tags=["Admin"])
+    @app.router.route("/files", methods=["COPY"])
+    def copy_files(): ...
+
+    docs.bind_app(app)
+    await app.start()
+
+    spec = docs.generate_documentation(app)
+    path_item = spec.paths["/files"]
+    assert path_item.query.operation_id == "search_files"
+    assert path_item.additional_operations["COPY"].operation_id == "copy_files"
+    assert [tag.name for tag in spec.tags] == ["Admin", "Files"]
 
 
 # endregion

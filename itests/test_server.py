@@ -499,7 +499,15 @@ def test_open_api_redoc_ui(session_2):
   </head>
   <body>
     <redoc spec-url="openapi.json"></redoc>
-    <script src="https://cdn.jsdelivr.net/npm/redoc@next/bundles/redoc.standalone.js"></script>
+    <script type="module">
+      // ReDoc 3 is an ES module, ReDoc 2 is a classic script
+      const url = new URL("https://cdn.jsdelivr.net/npm/redoc@3/bundles/redoc.standalone.js", document.baseURI).href;
+      import(url).catch(() => {
+        const script = document.createElement("script");
+        script.src = url;
+        document.body.appendChild(script);
+      });
+    </script>
   </body>
 </html>
 """.strip()
@@ -572,7 +580,15 @@ def test_open_api_redoc_ui_custom_cdn(session_4):
   </head>
   <body>
     <redoc spec-url="openapi.json"></redoc>
-    <script src="{get_test_files_url("redoc-js")}"></script>
+    <script type="module">
+      // ReDoc 3 is an ES module, ReDoc 2 is a classic script
+      const url = new URL("{get_test_files_url("redoc-js")}", document.baseURI).href;
+      import(url).catch(() => {{
+        const script = document.createElement("script");
+        script.src = url;
+        document.body.appendChild(script);
+      }});
+    </script>
   </body>
 </html>
 """.strip()

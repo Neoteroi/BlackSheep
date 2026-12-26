@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Use `null` types instead of `nullable` in OpenAPI 3.2, since `nullable` was removed
   from the specification.
 - Upgrade the default version of Scalar UI to `1.89.0`.
+- Fix the blank page in the default ReDoc UI, by loading ReDoc 3 as an ES module.
 
 ## [2.7.0] - 2026-12-23 :christmas_tree:
 

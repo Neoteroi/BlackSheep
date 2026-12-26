@@ -15,6 +15,14 @@
   </head>
   <body>
     <redoc spec-url="##SPEC_URL##"></redoc>
-    <script src="##JS_URL##"></script>
+    <script type="module">
+      // ReDoc 3 is an ES module, ReDoc 2 is a classic script
+      const url = new URL("##JS_URL##", document.baseURI).href;
+      import(url).catch(() => {
+        const script = document.createElement("script");
+        script.src = url;
+        document.body.appendChild(script);
+      });
+    </script>
   </body>
 </html>

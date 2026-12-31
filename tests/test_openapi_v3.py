@@ -2726,6 +2726,14 @@ components:
             type: object
 tags: []
     """.strip()
+
+        if tuple(map(int, PYDANTIC_LIB_VERSION.split(".")[:2])) >= (2, 14):
+            # Pydantic 2.14 no longer includes a pattern for Decimal string values
+            expected_result = expected_result.replace(
+                "-   pattern: ^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$\n"
+                "                        type: string",
+                "-   type: string",
+            )
     assert yaml.strip() == expected_result
 
 

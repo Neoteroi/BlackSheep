@@ -197,8 +197,9 @@ jobs:
             ubuntu-24.04-arm,
             windows-latest,
             windows-11-arm,
-            # macos-15-intel,  # Failing with "File Not Found" for wheels it builds
-            # macos-latest,  # Failing with "File Not Found" for wheels it builds
+            # A single macOS job builds universal2 wheels (Apple Silicon and
+            # Intel) for all Python versions, needing a single macOS runner
+            macos-latest,
           ]
 
     steps:
@@ -211,6 +212,7 @@ jobs:
         env:
           CIBW_BUILD: cp310-* cp311-* cp312-* cp313-* cp314-* cp315-*
           CIBW_ARCHS: "auto64"
+          CIBW_ARCHS_MACOS: "universal2"
           CIBW_ENVIRONMENT: BLACKSHEEP_REQUIRE_EXTENSIONS=1
 
           # Before build commands
@@ -219,7 +221,15 @@ jobs:
             python -c "import os, glob; [os.remove(f) for f in glob.glob('blacksheep/*.c') + glob.glob('blacksheep/*.so')]" &&
             make compile
 
-          # Unix-based systems (Linux)
+          # On macOS builds run on the host, so `make clean` must not be used:
+          # it deletes dist/, where cibuildwheel stores the wheels already built
+          # for other Python versions.
+          CIBW_BEFORE_BUILD_MACOS: >
+            python3 -m pip install setuptools wheel Cython==3.1.4 &&
+            rm -rf build/ blacksheep/*.c blacksheep/*.so &&
+            make compile
+
+          # Linux (builds run in containers)
           CIBW_BEFORE_BUILD: >
             python3 -m pip install setuptools wheel Cython==3.1.4 &&
             make clean &&
@@ -231,49 +241,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.os }}-${{ strategy.job-index }}
-          path: dist/*.whl
-
-  # Separate macOS wheel building
-  build-macos-wheels:
-    needs: build
-    name: Build macOS wheels
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [macos-latest]  # macos-15-intel NOT supported
-        # Do not include PyPy here: the pure-Python py3-none-any wheel is built
-        # by the build-pypy-wheels job. Building it here too produces two
-        # artifacts with the same file name, which corrupts the wheel when
-        # artifacts are merged in the publish job (see #716).
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Install build dependencies
-        run: |
-          python -m pip install --upgrade pip build wheel setuptools Cython==3.1.4
-
-      - name: Clean and compile
-        run: |
-          make clean
-          make compile
-
-      - name: Build wheel
-        run: |
-          python -m build --wheel
-
-      - name: Upload wheels
-        uses: actions/upload-artifact@v4
-        with:
-          name: wheels-${{ matrix.os }}-${{ matrix.python-version }}
           path: dist/*.whl
 
   # Build PyPy wheel (pure Python)
@@ -357,7 +324,7 @@ jobs:
 
   publish:
     runs-on: ubuntu-latest
-    needs: [build-wheels, build-macos-wheels, build-pypy-wheels, build-sdist]
+    needs: [build-wheels, build-pypy-wheels, build-sdist]
     if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_artifacts == 'Y')
     steps:
       - name: Download a distribution artifact

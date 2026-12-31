@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   extensions for Linux, Windows, and macOS, and run the test suite on 3.15.
   Upgrade `cibuildwheel` to `v4.4.0`, and update `httptools`, `pydantic`, and
   `pydantic_core` test requirements to versions with Python 3.15 wheels.
+- Build macOS wheels with `cibuildwheel` in a single job (`universal2`, for
+  Apple Silicon and Intel), instead of one job per Python version, to require a
+  single macOS runner.
 
 ## [2.7.0] - 2026-12-23 :christmas_tree:
 
